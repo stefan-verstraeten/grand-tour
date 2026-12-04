@@ -39,6 +39,8 @@ const ICONS = {
   pen: '<path d="M4.5 19.5h4l10-10-4-4-10 10z"/><path d="M13 7l4 4"/>',
   practical: '<circle cx="12" cy="12" r="8.5"/><path d="M12 11v5.5"/><path d="M12 7.8v.1"/>',
   chevron: '<path d="M9 5l7 7-7 7"/>',
+  check: '<path d="M4.5 12.5l5 5 10-11"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
   camera: '<path d="M3.5 8.5h3.5l1.5-2.5h7l1.5 2.5h3.5v10h-17z"/><circle cx="12" cy="13" r="3.3"/>',
 };
 const ic = (name, cls = 'ki') => `<svg class="${cls}" viewBox="0 0 24 24" aria-hidden="true">${ICONS[name]}</svg>`;
@@ -97,7 +99,48 @@ const nightStops = () => DATA.stops.filter((s) => !s.daytrip);
 const tripsFrom = (id) => DATA.stops.filter((s) => s.daytrip === id);
 const stopNum = (s) => (s.daytrip ? 'Day trip' : ROMAN[s.n] || s.n);
 const stopTag = (s) => (s.daytrip ? 'Day trip' : `Stop ${ROMAN[s.n] || s.n}`);
-const expById = (id) => DATA.experiences.find((e) => e.id === id);
+const expById = (id) => DATA.experiences.find((e) => e.id === id) || REMOVED.find((e) => e.id === id);
+
+/* ---------- our own changes to the plan ---------- */
+
+// The trip data is fixed; what we change on the road travels with the journal (notes.js),
+// so both phones see it: an idea marked done, its text rewritten or the idea removed
+// (an 'edit' record per experience), and restaurants we add ourselves ('place' records).
+let BASE_EXPS = null;
+let REMOVED = [];
+const editId = (expId) => `edit-${expId}`;
+function applyEdits() {
+  if (!BASE_EXPS) BASE_EXPS = DATA.experiences;
+  const recs = NOTES ? NOTES.list() : [];
+  const edits = new Map(recs.filter((n) => n.type === 'edit').map((n) => [n.exp, n]));
+  const mine = recs.filter((n) => n.type === 'place').map((n) => ({ ...n.fields, id: n.id, mine: true }));
+  const all = [...BASE_EXPS, ...mine].map((e) => {
+    const x = edits.get(e.id);
+    return x ? { ...e, ...x.fields, removed: !!x.removed } : e;
+  });
+  DATA.experiences = all.filter((e) => !e.removed);
+  REMOVED = all.filter((e) => e.removed);
+}
+function patchExp(e, patch, removed = false) {
+  const recs = NOTES.list();
+  if (e.mine) {
+    const rec = recs.find((n) => n.id === e.id);
+    if (removed) NOTES.remove(e.id);
+    else NOTES.save({ ...rec, fields: { ...rec.fields, ...patch } });
+  } else {
+    const rec = recs.find((n) => n.id === editId(e.id));
+    NOTES.save({ id: editId(e.id), type: 'edit', exp: e.id, fields: { ...rec?.fields, ...patch }, removed });
+  }
+}
+// The day a new entry belongs to: the itinerary's own day for the thing it is about;
+// failing that today, while we travel, or else the first day.
+const tripDay = (pref) => {
+  const days = tripDays().map((d) => d.date);
+  if (days.includes(pref)) return pref;
+  const t = todayIso();
+  return days.includes(t) ? t : days[0];
+};
+const expDay = (e) => tripDay(e.done || e.date || tripDays().find((d) => d.plan?.includes(e.id))?.date || stopById(e.stop)?.arrive);
 const expsAt = (stopId, kind) => DATA.experiences.filter((e) => e.stop === stopId && (!kind || e.kind === kind));
 const currentStop = () => {
   const p = tripPhase();
@@ -542,6 +585,14 @@ function viewStay(id) {
     </section>
     ${pics.length > 1 ? `<div class="gallery pad">${pics.slice(1).map((p) => photo(p, 'gallery-photo', { credit: true })).join('')}</div>` : ''}
     <section class="section"><dl class="facts">${facts.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('')}</dl></section>
+    ${NOTES ? (() => {
+      const mine = journal().filter((n) => n.stay === s.id);
+      const day = s.arrive;
+      return `<section class="section">
+      <div class="section-head"><p class="eyebrow">Our photos</p><label class="link">Add photos<input type="file" accept="image/*" multiple hidden data-add-photos data-stay="${esc(s.id)}" data-day="${esc(day)}"></label></div>
+      ${mine.length ? mine.map(entryHtml).join('') : '<p class="tbd">The room, the view, breakfast: add them here.</p>'}
+    </section>`;
+    })() : ''}
     ${h.lat ? `<section class="section">
       <div class="section-head"><p class="eyebrow">Where it is</p></div>
       <div class="walkmap mini" id="stay-map" role="img" aria-label="Map around ${esc(h.name)}"></div>
@@ -579,30 +630,40 @@ function viewExperience(id) {
   if (!e) return notFound();
   const stop = stopById(e.stop);
   const facts = [];
-  if (e.date) facts.push(['When', `<span class="num">${esc(longDate(e.date))}${e.meal ? ` · ${esc(e.meal)}` : ''}${e.time ? ` · ${esc(e.time)}` : ''}</span>`]);
+  if (e.status === 'visited' && e.done) facts.push(['Done', `<button class="fact-day" data-done-day="${esc(e.id)}">${esc(longDate(e.done))}</button>${e.meal ? ` · ${esc(e.meal)}` : ''}`]);
+  if (e.date && !(e.mine && e.date === e.done)) facts.push(['When', `<span class="num">${esc(longDate(e.date))}${e.meal ? ` · ${esc(e.meal)}` : ''}${e.time ? ` · ${esc(e.time)}` : ''}</span>`]);
   if (e.chef) facts.push(['Chef', esc(e.chef)]);
   if (e.distinction) facts.push(['Guide', esc(e.distinction)]);
   if (e.address) facts.push(['Address', `<a href="${esc(mapsLink(e))}" target="_blank" rel="noopener">${esc(e.address)}</a>`]);
   if (e.phone) facts.push(['Phone', `<a href="${telHref(e.phone)}">${esc(e.phone)}</a>`]);
   if (e.booking) facts.push(['Booking', esc([e.booking.ref, e.booking.for].filter(Boolean).join(' · '))]);
-  if (e.kind === 'cuisine' && !e.booking) facts.push(['Booking', '<span class="tbd">Not yet booked</span>']);
+  if (e.kind === 'cuisine' && !e.booking && !e.mine && e.status !== 'visited') facts.push(['Booking', '<span class="tbd">Not yet booked</span>']);
   const notes = journal().filter((n) => n.exp === e.id);
+  const own = notes.find((n) => n.type === 'photo');
+  const done = e.status === 'visited';
   return {
     title: e.name,
     html: `<div class="page">
-    ${photo(expImage(e) || stop?.img, 'hero', { credit: true })}
+    ${!expImage(e) && own ? `<div class="hero photo"><img data-ph="${esc(own.id)}" alt=""></div>` : photo(expImage(e) || stop?.img, 'hero', { credit: true })}
     <section class="head">
-      <p class="eyebrow ruled">${esc(KIND[e.kind]?.label)} · ${esc(stop?.name || '')}</p>
+      <p class="eyebrow ruled">${esc(KIND[e.kind]?.label)} · ${esc(e.via || stop?.name || '')}</p>
       <h1 class="title">${esc(e.name)}</h1>
       ${e.tagline ? `<p class="lede">${esc(e.tagline)}</p>` : ''}
-      <p style="margin-top:14px">${statusTag(e.status)}</p>
-      <div class="prose">${paras(e.about)}</div>
+      <p style="margin-top:14px">${statusTag(e.status)}${e.removed ? ' <span class="status">Removed from the list</span>' : ''}</p>
+      ${e.about ? `<div class="prose">${paras(e.about)}</div>` : ''}
+      ${NOTES ? `<div class="exp-tools">
+        ${e.removed ? `<button class="btn ghost" data-restore="${esc(e.id)}">Put back on the list</button>`
+          : done ? `<button class="btn ghost" data-undone="${esc(e.id)}">Not done after all</button>`
+          : `<button class="btn" data-done="${esc(e.id)}">${ic('check', '')}We did this</button>`}
+        <a class="btn ghost" href="#/edit/${esc(e.id)}">${ic('pen', '')}Edit</a>
+        ${e.removed ? '' : `<button class="btn ghost quiet" data-remove="${esc(e.id)}">Remove</button>`}
+      </div>` : ''}
     </section>
     ${facts.length ? `<section class="section"><dl class="facts">${facts.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('')}</dl></section>` : ''}
     ${e.note ? `<section class="section"><div class="section-head"><p class="eyebrow">Note</p></div><p class="prose">${esc(e.note)}</p></section>` : ''}
     ${e.highlights?.length ? `<section class="section"><div class="section-head"><p class="eyebrow">${e.kind === 'cuisine' ? 'On the menu' : 'Not to miss'}</p></div><ul class="list-dash">${e.highlights.map((h) => `<li>${esc(h)}</li>`).join('')}</ul></section>` : ''}
     <section class="section">
-      <div class="section-head"><p class="eyebrow">Our impressions</p><a href="#/journal?exp=${esc(e.id)}${e.date ? `&day=${e.date}` : ''}">Write</a></div>
+      <div class="section-head"><p class="eyebrow">Our impressions</p><span class="head-links">${NOTES ? `<label class="link">Add photos<input type="file" accept="image/*" multiple hidden data-add-photos data-exp="${esc(e.id)}" data-day="${esc(expDay(e))}"></label>` : ''}<a href="#/journal?exp=${esc(e.id)}&day=${esc(expDay(e))}">Write</a></span></div>
       ${notes.length ? notes.map(entryHtml).join('') : `<p class="tbd">${e.status === 'visited' ? 'Nothing written yet.' : 'After the visit: what we ate, what we saw, what stayed with us.'}</p>`}
     </section>
     <div class="actions">
@@ -629,8 +690,9 @@ function viewDay(date) {
       <p class="row-sub">${[leg.km ? `${leg.km} km` : '', leg.hours ? `about ${hours(leg.hours)}` : '', leg.via ? `via ${leg.via}` : ''].filter(Boolean).join(' · ') || 'Route to be planned'}</p>
     </div></li>`);
   }
-  for (const id of d.plan || []) {
-    const e = expById(id);
+  const extra = DATA.experiences.filter((e) => e.status === 'visited' && e.done === d.date && !(d.plan || []).includes(e.id)).map((e) => e.id);
+  for (const id of [...(d.plan || []), ...extra]) {
+    const e = DATA.experiences.find((x) => x.id === id);
     if (!e) continue;
     items.push(`<li class="tl ${esc(e.kind)}"><span class="t">${esc(e.time || e.meal || '')}</span><span class="dot"></span><a href="#/exp/${esc(e.id)}">
       <p class="row-title">${esc(e.name)}</p>
@@ -667,6 +729,7 @@ function viewDay(date) {
     </nav>
     <section class="section">
       ${items.length ? `<ol class="timeline">${items.join('')}</ol>` : '<p class="tbd">A free day, for now.</p>'}
+      ${NOTES ? `<p class="add-line"><a href="#/edit/new?day=${d.date}">${ic('plus', '')}Add a restaurant</a></p>` : ''}
     </section>
     ${d.note ? `<section class="section"><div class="prose">${paras(d.note)}</div></section>` : ''}
     <section class="section">
@@ -677,6 +740,64 @@ function viewDay(date) {
   };
 }
 
+// Rewriting an experience, or adding a restaurant of our own (#/edit/new?day=…).
+function viewEdit(id, params) {
+  if (!NOTES) return notFound();
+  const fresh = id === 'new';
+  const e = fresh ? { kind: 'cuisine', date: params.get('day') || tripDay() } : expById(id);
+  if (!e) return notFound();
+  const field = (name, label, value, { area = false, type = 'text', hint = '' } = {}) => `<label class="field"><span class="eyebrow">${label}</span>
+    ${area ? `<textarea name="${name}" rows="${name === 'about' ? (fresh ? 4 : 7) : 3}">${esc(value || '')}</textarea>` : `<input name="${name}" type="${type}" value="${esc(value || '')}"${hint ? ` placeholder="${esc(hint)}"` : ''}>`}</label>`;
+  const days = tripDays();
+  const dayOpts = (sel, none) => `${none ? `<option value="">${none}</option>` : ''}${days.map((d) => `<option value="${d.date}"${d.date === sel ? ' selected' : ''}>Day ${d.n} · ${esc(longDate(d.date))}</option>`).join('')}`;
+  return {
+    title: fresh ? 'A restaurant' : 'Edit',
+    html: `<div class="page">
+    <section class="head plain-head">
+      <p class="eyebrow ruled">${fresh ? 'At the table' : `${esc(KIND[e.kind]?.label)} · edit`}</p>
+      <h1 class="title">${fresh ? 'Add a restaurant' : esc(e.name)}</h1>
+      ${fresh ? '<p class="lede">Somewhere we ate, or want to: it gets its own page, like the hotels.</p>' : '<p class="lede">Changes show on both phones.</p>'}
+    </section>
+    <form class="section edit-form" id="edit-form" data-id="${esc(fresh ? '' : e.id)}">
+      ${field('name', 'Name', e.name, { hint: fresh ? 'Trattoria da …' : '' })}
+      ${field('tagline', 'In one line', e.tagline)}
+      ${field('about', fresh ? 'About it' : 'About', e.about, { area: true })}
+      ${fresh || e.status === 'visited' ? `<label class="field"><span class="eyebrow">${fresh ? 'Day' : 'Done on'}</span><select name="${fresh ? 'date' : 'done'}">${dayOpts(fresh ? e.date : e.done)}</select></label>` : `<label class="field"><span class="eyebrow">Planned for</span><select name="date">${dayOpts(e.date, 'No day yet')}</select></label>`}
+      ${e.kind === 'cuisine' ? field('meal', 'Meal', e.meal, { hint: 'Lunch, dinner…' }) : ''}
+      ${field('address', 'Address', e.address)}
+      ${field('phone', 'Phone', e.phone, { type: 'tel' })}
+      ${field('web', 'Website', e.web, { type: 'url', hint: 'https://' })}
+      ${fresh ? '' : field('note', 'Note', e.note, { area: true })}
+      <div class="actions" style="padding:18px 0 0">
+        <button class="btn wide" type="submit">${ic('check', '')}${fresh ? 'Add the restaurant' : 'Save'}</button>
+        <a class="btn ghost" href="${fresh ? `#/day/${esc(e.date)}` : `#/exp/${esc(e.id)}`}">Cancel</a>
+      </div>
+    </form>
+  </div>`,
+  };
+}
+
+function saveEdit(form) {
+  const f = Object.fromEntries([...new FormData(form)].map(([k, v]) => [k, String(v).trim()]));
+  if (!f.name) { toast('A name, please'); return; }
+  if (f.web && !/^https?:\/\//.test(f.web)) f.web = `https://${f.web}`;
+  const id = form.dataset.id;
+  if (!id) {
+    const d = tripDays().find((x) => x.date === f.date);
+    const nid = newId();
+    NOTES.save({ id: nid, type: 'place', author: me(), fields: { ...f, kind: 'cuisine', status: 'visited', done: f.date, stop: d?.stop || null, via: d?.stop ? undefined : d?.night || undefined } });
+    location.replace(`#/exp/${nid}`);
+    toast('Restaurant added');
+    return;
+  }
+  const e = expById(id);
+  if (e.mine && f.done) f.date = f.done;
+  if (e.mine) { const d = tripDays().find((x) => x.date === f.date); f.stop = d?.stop || null; f.via = d?.stop ? undefined : d?.night; }
+  patchExp(e, f);
+  location.replace(`#/exp/${id}`);
+  toast('Saved');
+}
+
 function viewExperiences(params) {
   const k = params.get('k') || 'all';
   const list = DATA.experiences.filter((e) => k === 'all' || e.kind === k);
@@ -685,6 +806,7 @@ function viewExperiences(params) {
       <p class="eyebrow ruled">${DATA.experiences.length} experiences</p>
       <h1 class="title">Experiences</h1>
       <p class="lede">What we'd like to taste, see and walk.</p>
+      ${NOTES ? `<p class="add-line"><a href="#/edit/new">${ic('plus', '')}Add a restaurant</a></p>` : ''}
     </section>
     <div class="seg" role="group" aria-label="Filter">${[['all', 'All'], ...Object.entries(KIND).map(([key, v]) => [key, v.label])].map(([key, label]) => `<button data-k="${key}" aria-pressed="${k === key}">${label}</button>`).join('')}</div>
     ${DATA.stops.map((s) => {
@@ -698,6 +820,10 @@ function viewExperiences(params) {
       return home.length ? `<section class="section"><div class="section-head"><p class="eyebrow">On the road</p></div>
         <div class="rows">${home.map((e) => expRow(e)).join('')}</div></section>` : '';
     })()}
+    ${REMOVED.length ? `<section class="section removed">
+      <div class="section-head"><p class="eyebrow">Removed from the list</p></div>
+      <div class="rows">${REMOVED.map((e) => `<div class="row"><div class="row-body"><a href="#/exp/${esc(e.id)}"><p class="row-title">${esc(e.name)}</p></a><p class="meta">${esc(e.via || stopById(e.stop)?.name || '')}</p></div><button class="btn ghost" data-restore="${esc(e.id)}">Put back</button></div>`).join('')}</div>
+    </section>` : ''}
   </div>`;
 }
 
@@ -722,11 +848,12 @@ function hydratePhotos(root = document) {
 
 function entryHtml(n) {
   const e = n.exp && expById(n.exp);
+  const st = n.stay && stayFor(n.stay);
   const ratio = n.w && n.h ? `aspect-ratio:${n.w}/${n.h}` : 'aspect-ratio:4/3';
   return `<article class="entry">
-    <p class="by">${esc(n.author)} · <button class="entry-day" data-move="${esc(n.id)}" aria-label="Change the day">${esc(shortDate(n.day))}</button>${e ? ` · <a href="#/exp/${esc(e.id)}">${esc(e.name)}</a>` : ''}
+    <p class="by">${esc(n.author)} · <button class="entry-day" data-move="${esc(n.id)}" aria-label="Change the day">${esc(shortDate(n.day))}</button>${e ? ` · <a href="#/exp/${esc(e.id)}">${esc(e.name)}</a>` : ''}${st ? ` · <a href="#/stay/${esc(n.stay)}">${esc(st.h.name)}</a>` : ''}
       <button class="entry-del" data-del="${esc(n.id)}" aria-label="Remove">Remove</button></p>
-    ${n.type === 'photo' ? `<figure class="jphoto"><div class="photo" style="${ratio}"><img data-ph="${esc(n.id)}" alt=""></div>${n.caption ? `<figcaption>${esc(n.caption)}</figcaption>` : ''}</figure>` : ''}
+    ${n.type === 'photo' ? `<figure class="jphoto"><div class="photo" style="${ratio}"><img data-ph="${esc(n.id)}" alt=""></div><figcaption><button class="cap${n.caption ? '' : ' empty'}" data-cap="${esc(n.id)}">${n.caption ? esc(n.caption) : 'Add a caption'}</button></figcaption></figure>` : ''}
     ${n.text ? `<div class="prose">${paras(n.text)}</div>` : ''}
   </article>`;
 }
@@ -961,9 +1088,10 @@ async function viewMap(el) {
 
 /* ---------- router ---------- */
 
-const TABS = { '': 'journey', days: 'journey', stop: 'journey', day: 'journey', exp: 'experiences', experiences: 'experiences', map: 'map', journal: 'journal', reading: 'reading', practical: 'journey', essay: 'journey', walk: 'journey', stay: 'journey', history: 'journey' };
+const TABS = { edit: 'experiences', '': 'journey', days: 'journey', stop: 'journey', day: 'journey', exp: 'experiences', experiences: 'experiences', map: 'map', journal: 'journal', reading: 'reading', practical: 'journey', essay: 'journey', walk: 'journey', stay: 'journey', history: 'journey' };
 
 async function render() {
+  if (DATA) applyEdits();
   const [path, query = ''] = location.hash.replace(/^#\/?/, '').split('#')[0].split('?');
   const [route, arg] = path.split('/');
   const params = new URLSearchParams(query);
@@ -991,6 +1119,7 @@ async function render() {
     case 'essay': out = { title: 'An essay', html: viewEssay() }; break;
     case 'walk': out = viewWalk(arg); break;
     case 'stay': out = viewStay(arg); break;
+    case 'edit': out = viewEdit(arg, params); break;
     case 'history': out = viewHistory(arg); break;
     default: out = notFound();
   }
@@ -1013,6 +1142,7 @@ function bind(route, params) {
   if (route === 'stop' || route === 'walk') bindWalks(route);
   if (route === 'practical') checkVersion();
   if (route === 'stay') bindStay();
+  if (route === 'edit') $('#edit-form')?.addEventListener('submit', (ev) => { ev.preventDefault(); saveEdit(ev.target); });
   if (route === 'reading') {
     document.querySelectorAll('.seg button').forEach((b) => b.addEventListener('click', () => {
       location.replace(`#/reading${b.dataset.s === 'all' ? '' : `?s=${b.dataset.s}`}`);
@@ -1037,16 +1167,17 @@ function bind(route, params) {
       NOTES.save({ id: newId(), type: 'note', day: $('#j-day').value, exp: $('#j-exp')?.value || null, author: me(), text });
       toast('Added to the journal');
     });
-    $('#j-photos').addEventListener('change', (ev) => addPhotos(ev.target));
+    $('#j-photos').addEventListener('change', (ev) => {
+      const caption = $('#j-text').value.trim();
+      addPhotos(ev.target, { day: $('#j-day').value, exp: $('#j-exp')?.value || null, caption });
+      if (caption) draft = '';
+    });
   }
 }
 
-async function addPhotos(input) {
+async function addPhotos(input, { day, exp = null, stay = null, caption = '' }) {
   const files = [...input.files];
   if (!files.length) return;
-  const day = $('#j-day').value;
-  const exp = $('#j-exp')?.value || null;
-  const caption = $('#j-text').value.trim();
   toast(files.length === 1 ? 'Adding the photo…' : `Adding ${files.length} photos…`);
   let first = true;
   for (const file of files) {
@@ -1055,14 +1186,51 @@ async function addPhotos(input) {
       const id = newId();
       await media.put(id, blob);
       // Text typed in the box becomes the caption of the first photo.
-      NOTES.save({ id, type: 'photo', day, exp, author: me(), caption: first ? caption : '', w, h });
+      NOTES.save({ id, type: 'photo', day, exp, stay, author: me(), caption: first ? caption : '', w, h });
       first = false;
     } catch {
       toast('One photo could not be read');
     }
   }
-  if (caption) draft = '';
   input.value = '';
+}
+
+document.addEventListener('change', (ev) => {
+  const inp = ev.target.closest('[data-add-photos]');
+  if (inp) addPhotos(inp, { day: inp.dataset.day, exp: inp.dataset.exp || null, stay: inp.dataset.stay || null });
+});
+
+// A caption, written under the photo itself.
+function editCaption(btn) {
+  const n = NOTES.list().find((x) => x.id === btn.dataset.cap);
+  if (!n) return;
+  const ta = document.createElement('textarea');
+  ta.className = 'cap-edit';
+  ta.rows = 2;
+  ta.value = n.caption || '';
+  ta.placeholder = 'A caption…';
+  btn.replaceWith(ta);
+  ta.focus();
+  let done = false;
+  const finish = (save) => {
+    if (done) return;
+    done = true;
+    ta.blur();
+    const v = ta.value.trim();
+    if (save && v !== (n.caption || '')) NOTES.save({ ...n, caption: v });
+    else onNotesChange();
+  };
+  ta.addEventListener('keydown', (k) => {
+    if (k.key === 'Enter' && !k.shiftKey) { k.preventDefault(); finish(true); }
+    if (k.key === 'Escape') finish(false);
+  });
+  ta.addEventListener('blur', () => finish(true));
+}
+
+function markDone(sel, e) {
+  // The day can be changed afterwards from the page.
+  patchExp(e, { status: 'visited', done: expDay(e), was: e.status || 'idea' });
+  toast('Marked as done');
 }
 
 // Clicks that work on every page: removing an entry, syncing by hand.
@@ -1082,7 +1250,7 @@ document.addEventListener('click', (ev) => {
     sel.innerHTML = dayOptions(n.day);
     move.replaceWith(sel);
     sel.focus();
-    sel.addEventListener('change', () => { NOTES.save({ ...n, day: sel.value }); toast(`Moved to ${shortDate(sel.value)}`); });
+    sel.addEventListener('change', () => { sel.blur(); NOTES.save({ ...n, day: sel.value }); toast(`Moved to ${shortDate(sel.value)}`); });
     sel.addEventListener('blur', () => { if (sel.value === n.day) onNotesChange(); });
     return;
   }
@@ -1096,6 +1264,34 @@ document.addEventListener('click', (ev) => {
     more.remove();
     return;
   }
+  const cap = ev.target.closest('[data-cap]');
+  if (cap) { editCaption(cap); return; }
+  const dn = ev.target.closest('[data-done]');
+  if (dn) { markDone(dn, expById(dn.dataset.done)); return; }
+  const un = ev.target.closest('[data-undone]');
+  if (un) { const e = expById(un.dataset.undone); patchExp(e, { status: e.was || 'idea', done: null }); return; }
+  const rm = ev.target.closest('[data-remove]');
+  if (rm) {
+    const e = expById(rm.dataset.remove);
+    if (!confirm(e.mine ? `Delete ${e.name}? It disappears on both phones; its photos and notes stay in the journal.` : `Remove ${e.name} from the list? You can put it back from the bottom of Experiences.`)) return;
+    patchExp(e, {}, true);
+    location.replace(e.stop && !e.via ? `#/stop/${e.stop}` : '#/experiences');
+    return;
+  }
+  const rs = ev.target.closest('[data-restore]');
+  if (rs) { patchExp(expById(rs.dataset.restore), {}); toast('Back on the list'); return; }
+  const dd = ev.target.closest('[data-done-day]');
+  if (dd) {
+    const e = expById(dd.dataset.doneDay);
+    const sel = document.createElement('select');
+    sel.className = 'entry-day-select';
+    sel.innerHTML = dayOptions(e.done);
+    dd.replaceWith(sel);
+    sel.focus();
+    sel.addEventListener('change', () => sel.blur() || patchExp(e, e.mine ? { done: sel.value, date: sel.value } : { done: sel.value }));
+    sel.addEventListener('blur', () => { if (sel.value === e.done) onNotesChange(); });
+    return;
+  }
   if (ev.target.closest('[data-sync]')) NOTES.syncNow().then(() => toast(NOTES.status().text));
   const upd = ev.target.closest('[data-update]');
   if (upd) forceUpdate(upd);
@@ -1105,7 +1301,10 @@ document.addEventListener('click', (ev) => {
 // show them, keeping the scroll position and any half-typed text.
 function onNotesChange() {
   const route = location.hash.replace(/^#\/?/, '').split(/[/?]/)[0];
-  if (!['journal', 'day', 'exp'].includes(route)) return;
+  if (DATA) applyEdits();
+  if (!['journal', 'day', 'exp', 'stay', 'experiences', 'stop', 'practical'].includes(route)) return;
+  // Not while something is being typed on the page: it redraws when that is done.
+  if (document.activeElement?.matches('.cap-edit, .entry-day-select')) return;
   const y = window.scrollY;
   render().then(() => window.scrollTo(0, y));
 }

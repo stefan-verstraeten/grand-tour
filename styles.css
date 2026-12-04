@@ -512,3 +512,27 @@ a.tl-link, .tl.stay a { color: inherit; display: block; }
 .map-key .key-pin { width: 24px; display: grid; place-items: center; flex: none; }
 .map-key .key-pin .pin.home { width: 20px; height: 20px; box-shadow: none; }
 .map-key .key-pin .pin.home svg { width: 12px; height: 12px; }
+
+/* our own changes: ideas done, edited, removed; restaurants we add; captions */
+.exp-tools { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 18px; }
+.exp-tools .btn { cursor: pointer; }
+.btn.quiet { box-shadow: none; color: var(--muted); padding-left: 6px; padding-right: 6px; }
+.head-links { display: flex; gap: 16px; align-items: baseline; }
+label.link { font: 500 12px var(--sans); color: var(--olive-deep); cursor: pointer; }
+.add-line { margin: 14px 0 0; }
+.add-line a { display: inline-flex; gap: 6px; align-items: center; font: 500 13px var(--sans); color: var(--olive-deep); }
+.add-line svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; }
+.edit-form { display: grid; gap: 4px; }
+.field { display: block; padding: 10px 0; border-top: 1px solid var(--rule); }
+.field .eyebrow { display: block; margin: 0 0 6px; }
+.field input, .field textarea, .field select {
+  width: 100%; border: 0; background: transparent; padding: 2px 0; outline: none; color: var(--ink);
+  font: 400 19px/1.45 var(--serif); resize: vertical; appearance: none; -webkit-appearance: none; border-radius: 0;
+}
+.field input::placeholder, .field textarea::placeholder { color: var(--muted); font-style: italic; }
+.jphoto figcaption .cap { appearance: none; border: 0; background: none; padding: 0; margin: 0; text-align: left; cursor: pointer; font: inherit; color: inherit; }
+.jphoto figcaption .cap.empty { font: 400 12px var(--sans); font-style: normal; color: var(--olive-deep); }
+.cap-edit { width: 100%; margin-top: 8px; border: 0; border-bottom: 1px solid var(--rule-strong); background: transparent; outline: none; resize: vertical; font: italic 400 17px/1.35 var(--serif); color: var(--ink); padding: 2px 0; }
+.fact-day { appearance: none; border: 0; background: none; padding: 0; font: inherit; color: inherit; cursor: pointer; border-bottom: 1px dotted currentColor; }
+.removed .row .btn { flex: none; cursor: pointer; }
+.removed .row-title { color: var(--ink-soft); }
